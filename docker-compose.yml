@@ -1,4 +1,4 @@
-# Local PostgreSQL 18 for development and tests (ADR-001).
+# Local PostgreSQL 18 for running the API, and for tests when TEST_DB_URL points at it (ADR-001).
 # Start it with: docker compose up -d --wait db
 # The password is a local-only test value; override it with DB_PASSWORD.
 services:

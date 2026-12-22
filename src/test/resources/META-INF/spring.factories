@@ -1,1 +1,3 @@
-org.springframework.context.ApplicationContextInitializer=io.github.oct8hacker.ledger.chain.TestLedgerKey
+org.springframework.context.ApplicationContextInitializer=\
+io.github.oct8hacker.ledger.chain.TestLedgerKey,\
+io.github.oct8hacker.ledger.TestDatabaseUrl

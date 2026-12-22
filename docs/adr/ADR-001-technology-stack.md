@@ -81,6 +81,7 @@ Python + FastAPI is not chosen because the team prefers Java and Spring's transa
 - The app's database role must not own the ledger tables, otherwise it could grant itself `UPDATE`/`DELETE` again. Flyway runs as the owner role; the app runs as a separate role with `INSERT`/`SELECT` only on the ledger.
 - Every member needs JDK 21 or newer and Docker; the Maven wrapper downloads Maven, and Docker Compose runs PostgreSQL 18.
 - CI keeps the Python jobs for the brain and skill validators, and adds a Java job: `mvn verify` with Checkstyle and the tests against a PostgreSQL 18 service container with a `pg_isready` health check. Flyway applies the schema when the app starts ([CI with GitHub Actions](../../brain/resources/github-actions-ci.md)).
+  - *Note, 2026-12-23:* the Java tests now start their own PostgreSQL 18 with Testcontainers, locally and in CI (TQ-5). The CI service container stays only for the checkpoint permissions check.
 - Concurrency tests cannot use the "wrap each test in a transaction and roll back" approach (this includes Spring's `@Transactional` test rollback); they need a real fresh database or cleared tables ([SQLite vs PostgreSQL](../../brain/resources/sqlite-vs-postgresql.md), [Concurrency testing](../../brain/resources/concurrency-testing.md)).
 - Tests use JUnit 5; tagging each test with the requirement it proves uses JUnit tags instead of the pytest markers proposed in [Concurrency testing](../../brain/resources/concurrency-testing.md).
 

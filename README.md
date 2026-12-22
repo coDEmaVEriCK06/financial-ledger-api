@@ -93,16 +93,16 @@ The transfer latency target is not met. A later [diagnostic run](docs/testing/lo
 
 You need JDK 21 or newer and Docker. Maven is not needed: the Maven wrapper downloads it.
 
-1. Start PostgreSQL 18 (creates the `ledger` and `ledger_test` databases on first start):
-
-   ```
-   docker compose up -d --wait db
-   ```
-
-2. Build, lint and run the tests (`.\mvnw.cmd` in PowerShell):
+1. Build, lint and run the tests (`.\mvnw.cmd` in PowerShell). Docker must be running, but you don't need `docker compose up`: the tests start their own PostgreSQL 18 with Testcontainers.
 
    ```
    ./mvnw verify
+   ```
+
+2. Start PostgreSQL 18 for the API (creates the `ledger` and `ledger_test` databases on first start):
+
+   ```
+   docker compose up -d --wait db
    ```
 
 3. Set `LEDGER_HMAC_KEY` and a separate `LEDGER_ADMIN_KEY` from your protected key store, then start the API on port 8080. For a new ledger, generate 32 random bytes once and store them as standard padded Base64. Reuse that key on every restart. See [checkpoint operations](docs/checkpoints.md) and the [admin reconciliation endpoint](docs/reconciliation.md).
@@ -119,7 +119,7 @@ You need JDK 21 or newer and Docker. Maven is not needed: the Maven wrapper down
 
    `200 {"status":"ok","database":"ok"}` means the API is up and can read from the database. A `503` with problem details means the database is not reachable.
 
-The database settings default to local-only test values that match `docker-compose.yml`. To change them, set `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `DB_APP_USERNAME`, `DB_APP_PASSWORD` and `TEST_DB_URL` (see [`.env.example`](.env.example)).
+The database settings default to local-only test values that match `docker-compose.yml`. To change them, set `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `DB_APP_USERNAME` and `DB_APP_PASSWORD` (see [`.env.example`](.env.example)). `TEST_DB_URL` is optional: set it to run the tests against an existing database instead of Testcontainers.
 
 ### Two database roles
 

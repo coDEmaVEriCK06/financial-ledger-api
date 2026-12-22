@@ -30,7 +30,7 @@ docs/              ← SRS, design docs, ADRs (docs/adr/), traceability matrix, 
 src/main/  src/test/  ← Java application code and its tests (Spring Boot, ADR-001)
 pom.xml  mvnw  .mvn/  ← Maven build and the Maven wrapper
 config/checkstyle/    ← Java lint rules
-docker-compose.yml    ← local PostgreSQL 18 for development and tests
+docker-compose.yml    ← local PostgreSQL 18 for running the API
 .github/workflows/ ← CI: validates brain and skills, lint, secret scan, Java build and tests
 scripts/           ← repo tooling: brain and skill validators, Stage 3 verification and benchmark runners, demo start/stop scripts (scripts/demo/)
 tests/             ← validator regression tests (Python)
@@ -43,9 +43,10 @@ pip install -r scripts/requirements.txt
 python scripts/validate_skills.py
 python scripts/validate_brain.py
 python -m pytest -q tests
-docker compose up -d --wait db
 ./mvnw verify
 ```
+
+`./mvnw verify` needs Docker running but not `docker compose up`: the tests start their own PostgreSQL 18 with Testcontainers. Compose is still needed to run the API.
 
 ## 3. Ground rules (apply to humans and AI)
 

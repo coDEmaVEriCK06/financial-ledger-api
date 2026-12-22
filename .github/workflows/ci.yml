@@ -70,7 +70,8 @@ jobs:
   build-and-test:
     name: Build and test
     runs-on: ubuntu-latest
-    # A fresh PostgreSQL 18 container for every run, so tests use an isolated database (TQ-5).
+    # The Java tests start their own PostgreSQL 18 with Testcontainers (TQ-5). This service container is only
+    # for the checkpoint permissions check, which needs a server on localhost:5432.
     # The credentials are CI-only test values for this throwaway container.
     services:
       postgres:
@@ -95,6 +96,11 @@ jobs:
           cache: maven
       - name: Build, Checkstyle and tests
         run: ./mvnw -B verify
+      # The next script needs ledger_test in the service container migrated, with an empty ledger. The tests above
+      # never touch that database, so start the application context once against it: Flyway migrates it and
+      # nothing is posted. The "test" phase leaves the jar in target/, which the script installs, as it is.
+      - name: Migrate the service database for the checkpoint check
+        run: ./mvnw -B -Dtest=FinancialLedgerApiApplicationTests test
         env:
           TEST_DB_URL: jdbc:postgresql://localhost:5432/ledger_test
           DB_USERNAME: ledger
