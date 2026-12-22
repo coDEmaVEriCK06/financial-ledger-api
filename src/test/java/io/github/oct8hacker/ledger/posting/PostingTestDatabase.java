@@ -1,5 +1,6 @@
 package io.github.oct8hacker.ledger.posting;
 
+import io.github.oct8hacker.ledger.TestPostgres;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
@@ -14,8 +15,8 @@ import org.springframework.test.context.DynamicPropertyRegistry;
  * ledger in {@code ledger_test} (their writes roll back), so W3 must not commit there. The database gets a
  * name unique to this test JVM, Flyway migrates it when the context starts, and only this JVM drops it.
  *
- * <p>The connection settings mirror {@code application-test.properties} and {@code application.properties}:
- * {@code TEST_DB_URL}, {@code DB_USERNAME} and {@code DB_PASSWORD}, with the same local-only defaults.
+ * <p>It is created on the server {@link TestPostgres} provides, as the owner role {@code DB_USERNAME} /
+ * {@code DB_PASSWORD}, with the same local-only defaults as {@code application.properties}.
  */
 final class PostingTestDatabase {
 
@@ -34,7 +35,7 @@ final class PostingTestDatabase {
             // Same as FinancialLedgerApiApplication's static block, which may not have run yet: otherwise the
             // driver sends this machine's zone name, and PostgreSQL 18 rejects "Asia/Calcutta".
             TimeZone.setDefault(TimeZone.getTimeZone(ZoneOffset.UTC));
-            String base = setting("TEST_DB_URL", "jdbc:postgresql://localhost:5432/ledger_test");
+            String base = TestPostgres.jdbcUrl();
             execute(base, "CREATE DATABASE " + NAME);
             url = withDatabase(base, NAME);
             Runtime.getRuntime().addShutdownHook(new Thread(() -> execute(base,

@@ -84,7 +84,7 @@ Before each stage submission, run cases L1 to L17 in `docs/testing/skill-evaluat
 
 ## References
 - [[sdlc-workflow-requirements]]: the five local-check steps (SDLC section 3) and TQ-7
-- [[github-actions-ci]]: CI runs the same `./mvnw verify` against a PostgreSQL service container
+- [[github-actions-ci]]: CI runs the same `./mvnw verify`, but its tests start their own PostgreSQL with Testcontainers
 - [[sqlite-vs-postgresql]]: why the tests need a real PostgreSQL instance
 - [[spring-boot-for-the-ledger]]: Spring Boot 4.2, Flyway and the Maven wrapper used by the build
 - ADR-001 (`docs/adr/ADR-001-technology-stack.md`): Java 21, Spring Boot 4.2, Maven, PostgreSQL 18
