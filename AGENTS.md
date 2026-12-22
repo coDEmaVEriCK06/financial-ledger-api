@@ -55,7 +55,7 @@ docker compose up -d --wait db
 4. **Money is never a float.** Use integer minor units (paise/cents) or an exact decimal type (TQ-6).
 5. **Ledger rows are never updated or deleted.** Corrections are new reversal transactions (FR-4).
 6. Link work to requirement IDs (FR-x, NFR-x, SK-x, TQ-x, and the SDLC IDs SE-x, SB-x) in commits, PRs, issues and notes.
-7. **Record significant AI sessions** as an `ai-session` note (template: `brain/templates/ai-session.md`): the goal, what worked, what failed or needed correction, and what changed after human review. A `brain/log.md` line alone is not enough. Credit AI help in commits (`Co-Authored-By`) and PR descriptions.
+7. **Record significant AI sessions** as an `ai-session` note (template: `brain/templates/ai-session.md`): the goal, what worked, what failed or needed correction, and what changed after human review. A `brain/log.md` line alone is not enough. Record AI help in `brain/log.md`, for example `(+ Claude)`. Commits and PRs carry only the human author: no `Co-Authored-By` AI trailers and no "Generated with" lines.
 8. **Anything that starts the API locally** (a skill, test runner or demo script) uses a local Docker engine only, builds the API's environment explicitly instead of inheriting `SPRING_*`, `DB_*` or JVM options, and cleans up only the resources it created. `local-check` and `scripts/demo/` show how (DEF-01, DEF-02, DEF-04).
 
 ## 4. The brain (`brain/`)
