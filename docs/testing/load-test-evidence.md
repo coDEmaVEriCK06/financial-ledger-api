@@ -59,6 +59,8 @@ The original JSON contains aggregate counts and timings. Individual request timi
 
 The diagnostic run met the target once. The [annotated `v0.3` tag](https://github.com/Oct8Hacker/financial-ledger-api/tree/v0.3) records NFR-1 as a known gap. The under-200 ms p95 target and both recorded misses remain in the release record. Taneesh-Bhojawala owns the Stage 4 investigation. The next measurement is how much time transfers spend waiting for and holding the lock during repeated ten-client runs.
 
+That measurement was made on 25 December 2026 on a different laptop, running Linux: [Where transfer latency comes from](latency-analysis.md). Its numbers cannot be compared directly with the Windows results on this page.
+
 ## TBD-12 idempotency lease
 
 Direct claim-to-completion and ownership takeover measurements remain planned. The table reports client-visible HTTP latency. The configured 30-second lease starts at claim time, so its validation needs timing evidence for claim ownership and posting completion under load.
