@@ -15,6 +15,8 @@ The [final SRS](../SRS_Final.pdf), especially sections 4–7, defines the accept
 | CI-01 | TQ-5, NFR-11. Build and verify on every push and PR with disposable PostgreSQL. | Maven, Python tests, validators, lint and the PR secret scan report through CI. Java and Python XML reports are downloadable when generated. | The push and PR workflow and fresh database are merged. Report publishing is added in this change. |
 | MONEY-01 | TQ-6, IF-2, IF-13, NFR-6. Exercise 1 and 100,000,000 minor units, exact sums and invalid amounts. | Accepted amounts remain integers through the API, balances and ledger. Zero, negatives, overflow of the API limit, decimals and wrong JSON types return 422 with no posting. | The schema uses integer amounts. `ReconciliationIntegrationTest#verifiesPostedPairAndIncludesEmptyWallet` checks exact totals. Full HTTP boundary cases are planned with W7. |
 
+[Property tests](property-tests.md) add random sequences and concurrent batches of deposits, transfers, reversals and retries, compared with an in-memory model (FR-1 to FR-5).
+
 ## System tests for TQ-3
 
 Run against the packaged API and its disposable database. Save the request outcome and check the resulting balances and history after each scenario. The [recorded run](e2e-results.md) links the results and reproduction command.
