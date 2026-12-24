@@ -85,8 +85,8 @@ Limits of the tamper evidence, from [ADR-004](docs/adr/ADR-004-tamper-evidence.m
 | [Reconciliation of 100,000 entries](docs/testing/load-test-evidence.md#nfr-3-reconciliation-latency) | Slowest of all 30 recorded requests: 2.379 s | Under 5 s | Met |
 | [100 concurrent debits on one wallet](docs/testing/load-test-evidence.md#nfr-1-and-nfr-2-transfer-workloads) | Exactly 50 succeed and 50 are rejected in both runs, with no overdraft | Exactly 50 succeed | Met |
 | [Transfer p95 with 10 clients](docs/testing/load-test-evidence.md#nfr-1-and-nfr-2-transfer-workloads) | 323.9 ms and 331.5 ms | Under 200 ms | **Missed** |
-| Java tests, from `./mvnw verify` | 276 run, 0 failures, 0 errors, 0 skipped | All pass | Met |
-| [Property tests](docs/testing/property-tests.md), one long run against an in-memory model | 0 violations in 2,000 random sequences (31,436 operations) and 200 concurrent batches (7,661 operations) | 0 violations | Met |
+| Java tests, from `./mvnw verify` | 278 run, 0 failures, 0 errors, 0 skipped | All pass | Met |
+| [Property tests](docs/testing/property-tests.md), one long run against an in-memory model | 0 violations in 2,000 random sequences (27,445 operations) and 200 concurrent batches (7,630 operations) | 0 violations | Met |
 
 The transfer latency target is not met. A later [diagnostic run](docs/testing/load-test-evidence.md#nfr-1-diagnostic-follow-up) measured a p95 of 177.2 ms and showed requests waiting for the chain-head lock. The cause of the two misses is not yet established.
 

@@ -122,6 +122,32 @@ final class LedgerModel {
         return List.copyOf(transactions);
     }
 
+    /** The payload that completed each key so far. */
+    Map<Integer, Payload> completedKeys() {
+        return Map.copyOf(completedKeys);
+    }
+
+    /** The transaction that holds a reference, or null. */
+    Integer holder(int reference) {
+        return transactionByReference.get(reference);
+    }
+
+    boolean isReversed(int transaction) {
+        return reversalByTransfer.containsKey(transaction);
+    }
+
+    boolean hasUnknownWallet(Payload payload) {
+        return switch (payload) {
+            case DepositPayload deposit -> isUnknown(deposit.wallet());
+            case TransferPayload transfer -> isUnknown(transfer.source()) || isUnknown(transfer.destination());
+        };
+    }
+
+    /** Whether both wallets of a transfer, which must exist, have the same currency. */
+    boolean isOneCurrency(TransferPayload transfer) {
+        return currencies.get(transfer.source()).equals(currencies.get(transfer.destination()));
+    }
+
     /** Resolves a step against the current state, without deciding its outcome. */
     Action resolve(Operation operation) {
         return switch (operation) {
@@ -163,11 +189,7 @@ final class LedgerModel {
     }
 
     private Expected decidePayload(Action.Keyed keyed) {
-        if (keyed.payload() instanceof TransferPayload transfer) {
-            if (isUnknown(transfer.source()) || isUnknown(transfer.destination())) {
-                return new Expected.Rejected(Rejection.WALLET_NOT_FOUND);
-            }
-        } else if (keyed.payload() instanceof DepositPayload deposit && isUnknown(deposit.wallet())) {
+        if (hasUnknownWallet(keyed.payload())) {
             return new Expected.Rejected(Rejection.WALLET_NOT_FOUND);
         }
         // ADR-002 §3: the accounts are locked first (404), then the reference decides, then the business rules.
@@ -180,7 +202,7 @@ final class LedgerModel {
             if (transfer.source() == transfer.destination()) {
                 return new Expected.Rejected(Rejection.SAME_WALLET);
             }
-            if (!currencies.get(transfer.source()).equals(currencies.get(transfer.destination()))) {
+            if (!isOneCurrency(transfer)) {
                 return new Expected.Rejected(Rejection.CURRENCY_MISMATCH);
             }
             if (balances.get(wallet(transfer.source())) < transfer.amount()) {
@@ -198,7 +220,7 @@ final class LedgerModel {
         if (!"transfer".equals(original.type())) {
             return new Expected.Rejected(Rejection.NOT_REVERSIBLE);
         }
-        if (reversalByTransfer.containsKey(reversal.transaction())) {
+        if (isReversed(reversal.transaction())) {
             return new Expected.Rejected(Rejection.ALREADY_REVERSED);
         }
         if (balances.get(original.credit()) < original.amount()) {

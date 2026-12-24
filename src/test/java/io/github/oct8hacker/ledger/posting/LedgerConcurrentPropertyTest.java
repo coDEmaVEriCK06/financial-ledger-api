@@ -1,6 +1,7 @@
 package io.github.oct8hacker.ledger.posting;
 
 import static io.github.oct8hacker.ledger.posting.PropertyViolation.require;
+import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.oct8hacker.ledger.chain.CheckpointStore.Anchor;
 import io.github.oct8hacker.ledger.idempotency.StoredResponse;
@@ -30,8 +31,8 @@ import org.junit.jupiter.api.Test;
 /**
  * Random batches of operations on 8 threads released together, with reconciliation scanning all the while. The
  * model cannot predict the order, so it only adds up what the ledger says it posted; the database must match
- * that sum exactly. A failing batch is printed with the command that replays it, but not shrunk, because the
- * thread timing is different every time.
+ * that sum exactly, and {@link RefusalChecker} must find every other result justified. A failing batch is
+ * printed with the command that replays it, but not shrunk, because the thread timing is different every time.
  */
 @Tag("FR-1.11")
 @Tag("FR-2.8")
@@ -49,6 +50,10 @@ class LedgerConcurrentPropertyTest extends LedgerPropertyTestBase {
     private static final String RESULT = "a: concurrent result";
     private static final String ONCE = "at most one posting";
 
+    /** Outcomes that a default run must reach. None depends on two threads meeting at the right moment. */
+    private static final List<String> REQUIRED_OUTCOMES = List.of("posted deposit", "posted transfer",
+            "posted reversal", "reference replay", "INSUFFICIENT_FUNDS", "ALREADY_REVERSED");
+
     private final Map<String, Integer> outcomes = new TreeMap<>();
     private int operations;
     private int scans;
@@ -61,9 +66,12 @@ class LedgerConcurrentPropertyTest extends LedgerPropertyTestBase {
         for (long seed : seeds) {
             run(OperationGenerator.batch(seed));
         }
-        System.out.printf("Concurrent property: %d batches, %d concurrent operations, %d scans, 0 violations, "
+        System.out.printf("Concurrent property: %d batches, %d operations sent, %d scans, 0 violations, "
                 + "%.1f s%n", seeds.size(), operations, scans, (System.nanoTime() - start) / 1e9);
         System.out.println("Concurrent property outcomes: " + outcomes);
+        if (PropertySettings.batches() >= PropertySettings.DEFAULT_BATCHES) {
+            assertThat(outcomes.keySet()).as("outcomes reached").containsAll(REQUIRED_OUTCOMES);
+        }
     }
 
     private void run(Batch batch) throws Exception {
@@ -87,8 +95,11 @@ class LedgerConcurrentPropertyTest extends LedgerPropertyTestBase {
                         + "\n  then together:\n  " + String.join("\n  ", lines));
             }
             List<Anchor> anchors = checker.captureAnchors();
+            RefusalChecker refusals = new RefusalChecker(model, session);
             List<Observed> results = runTogether(session, actions, anchors, lines);
             verify(session, model, actions, results);
+            refusals.check(actions, results);
+            requireSameBytes(session, actions, results);
             checker.checkBalances(model, session);
             checker.checkLedger(model, session, anchors);
         } catch (PropertyViolation ex) {
@@ -169,9 +180,7 @@ class LedgerConcurrentPropertyTest extends LedgerPropertyTestBase {
             Observed observed = results.get(i);
             requireNormal(observed);
             operations++;
-            outcomes.merge(observed.outcome() == null ? observed.kind().name()
-                    : observed.kind() + " " + ("rejected".equals(observed.outcome()) ? observed.value()
-                            : observed.outcome()), 1, Integer::sum);
+            outcomes.merge(outcome(actions.get(i), observed), 1, Integer::sum);
             if (observed.isNewPosting()) {
                 switch (actions.get(i)) {
                     case Action.Keyed keyed -> {
@@ -189,6 +198,25 @@ class LedgerConcurrentPropertyTest extends LedgerPropertyTestBase {
                 session.rememberFirstResponse(keyed.key(), observed.response());
             }
         }
+    }
+
+    /** The same names as in the sequential test. */
+    private static String outcome(Action action, Observed observed) {
+        return switch (observed.kind()) {
+            case REPLAYED -> "same-key replay";
+            case PAYLOAD_MISMATCH -> "payload mismatch";
+            case IN_PROGRESS -> "in progress";
+            case UNAVAILABLE -> "unavailable";
+            case RESPONDED -> switch (observed.outcome()) {
+                case "posted" -> "posted " + (action instanceof Action.Keyed keyed
+                        ? keyed.payload() instanceof LedgerModel.DepositPayload ? "deposit" : "transfer" : "reversal");
+                case "replay" -> "reference replay";
+                default -> observed.value();
+            };
+        };
+    }
+
+    private static void requireSameBytes(LedgerSession session, List<Action> actions, List<Observed> results) {
         for (int i = 0; i < actions.size(); i++) {
             if (actions.get(i) instanceof Action.Keyed keyed && results.get(i).kind() == Kind.REPLAYED) {
                 session.requireSameBytes(keyed.key(), results.get(i));

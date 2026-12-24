@@ -40,7 +40,8 @@ class LedgerSequentialPropertyTest extends LedgerPropertyTestBase {
             "WALLET_NOT_FOUND", "TRANSFER_NOT_FOUND");
 
     private final Map<String, Integer> outcomes = new TreeMap<>();
-    private int operations;
+    private int sent;
+    private int skipped;
 
     @Test
     void everySequenceMatchesTheModel() {
@@ -59,8 +60,9 @@ class LedgerSequentialPropertyTest extends LedgerPropertyTestBase {
                 throw shrunk(sequence, violation);
             }
         }
-        System.out.printf("Sequential property: %d sequences, %d operations, 0 violations, %.1f s%n", seeds.size(),
-                operations, (System.nanoTime() - start) / 1e9);
+        System.out.printf("Sequential property: %d sequences, %d operations sent, 0 violations, %.1f s "
+                + "(%d more steps had nothing to refer to)%n", seeds.size(), sent,
+                (System.nanoTime() - start) / 1e9, skipped);
         System.out.println("Sequential property outcomes: " + outcomes);
         if (PropertySettings.sequences() >= PropertySettings.DEFAULT_SEQUENCES) {
             assertThat(outcomes.keySet()).as("outcomes reached").containsAll(REQUIRED_OUTCOMES);
@@ -79,9 +81,13 @@ class LedgerSequentialPropertyTest extends LedgerPropertyTestBase {
     }
 
     private void count(Action action, Expected expected) {
-        operations++;
+        if (expected instanceof Expected.Nothing) {
+            skipped++;
+            return;
+        }
+        sent++;
         outcomes.merge(switch (expected) {
-            case Expected.Nothing nothing -> "nothing to refer to";
+            case Expected.Nothing nothing -> throw new IllegalStateException("Nothing was sent");
             case Expected.Posted posted -> "posted " + (action instanceof Action.Keyed keyed
                     ? keyed.payload() instanceof LedgerModel.DepositPayload ? "deposit" : "transfer" : "reversal");
             case Expected.ReferenceReplay replay -> "reference replay";

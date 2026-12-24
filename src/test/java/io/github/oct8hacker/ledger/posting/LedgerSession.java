@@ -83,6 +83,11 @@ final class LedgerSession {
         return accounts.get(name);
     }
 
+    /** The ID the ledger gave the model's transaction. */
+    UUID transactionId(int transaction) {
+        return transactions.get(transaction);
+    }
+
     /** Sends one action. Safe to call from several threads: it changes nothing in this object. */
     Observed execute(Action action) {
         return switch (action) {
