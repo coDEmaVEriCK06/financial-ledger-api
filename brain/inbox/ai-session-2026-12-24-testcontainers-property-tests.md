@@ -34,12 +34,12 @@ status: draft
 
 ## What we changed after human review
 
-- The runs above were repeated on request. No person had reviewed the test code when this note was written.
+- The runs above were repeated on request. Hrishabh reviewed the changes in the PR before merging.
 
 ## Output
 
 - Testcontainers: [PR #2](https://github.com/coDEmaVEriCK06/financial-ledger-api/pull/2)
-- Property tests: `LedgerSequentialPropertyTest`, `LedgerConcurrentPropertyTest` and [their description](../../docs/testing/property-tests.md)
+- Property tests: [PR #3](https://github.com/coDEmaVEriCK06/financial-ledger-api/pull/3), `LedgerSequentialPropertyTest`, `LedgerConcurrentPropertyTest` and [their description](../../docs/testing/property-tests.md)
 
 ## Links
 
