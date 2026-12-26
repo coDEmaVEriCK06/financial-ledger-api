@@ -1,0 +1,91 @@
+{
+ "date": "2026-12-26",
+ "held_head_probe": "another session holds the chain head for 1.5 s; one transfer queues, then nine requests with the same key and one wallet read arrive",
+ "stress": "20 s, 16 clients: deposits, transfers, raced reversals, shared references, retried keys whose leases are forced to expire",
+ "runs": [
+  {
+   "version": "baseline",
+   "first": [
+    201,
+    1216
+   ],
+   "duplicates": {
+    "409": 9
+   },
+   "duplicate_ms_max": 44,
+   "plain_read_ms": 9,
+   "stress": {
+    "deposits 200": 4,
+    "deposits 201": 296,
+    "deposits 409": 117,
+    "deposits 422": 306,
+    "reversal 201": 310,
+    "reversal 422": 107,
+    "transfers 200": 8,
+    "transfers 201": 988,
+    "transfers 409": 96,
+    "transfers 422": 456
+   },
+   "5xx": [],
+   "deadlocks": 0,
+   "log_errors": {},
+   "reconciliation": "ok"
+  },
+  {
+   "version": "key completed before the head lock (rejected)",
+   "first": [
+    201,
+    1224
+   ],
+   "duplicates": {
+    "201": 9
+   },
+   "duplicate_ms_max": 1034,
+   "plain_read_ms": 924,
+   "stress": {
+    "deposits 200": 18,
+    "deposits 201": 836,
+    "deposits 409": 106,
+    "deposits 422": 491,
+    "reversal 201": 628,
+    "reversal 422": 228,
+    "transfers 200": 23,
+    "transfers 201": 1737,
+    "transfers 409": 263,
+    "transfers 422": 1088
+   },
+   "5xx": [],
+   "deadlocks": 0,
+   "log_errors": {},
+   "reconciliation": "ok"
+  },
+  {
+   "version": "short lock, key completed last",
+   "first": [
+    201,
+    1228
+   ],
+   "duplicates": {
+    "409": 9
+   },
+   "duplicate_ms_max": 35,
+   "plain_read_ms": 7,
+   "stress": {
+    "deposits 200": 12,
+    "deposits 201": 606,
+    "deposits 409": 178,
+    "deposits 422": 548,
+    "reversal 201": 598,
+    "reversal 422": 207,
+    "transfers 200": 11,
+    "transfers 201": 1782,
+    "transfers 409": 201,
+    "transfers 422": 952
+   },
+   "5xx": [],
+   "deadlocks": 0,
+   "log_errors": {},
+   "reconciliation": "ok"
+  }
+ ]
+}

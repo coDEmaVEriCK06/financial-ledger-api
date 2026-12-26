@@ -1,4 +1,4 @@
-"""Measure where transfer latency comes from: k6 load, a PostgreSQL wait sampler and a no-head-lock variant.
+"""Measure where transfer latency comes from: k6 load, a PostgreSQL wait sampler and patched versions of the API.
 
 Measurement only. The method and results are in docs/testing/latency-analysis.md.
 """
@@ -34,8 +34,11 @@ from benchmark_reconciliation import (  # noqa: E402
 from verify_stage3 import Ledger, check  # noqa: E402
 
 K6_IMAGE = "grafana/k6:2.4.0"
-PATCH = REPO / "docs/testing/evidence/no-head-lock.patch"
-BASELINE, VARIANT = "baseline", "no-head-lock"
+BASELINE, VARIANT, SHORT_LOCK = "baseline", "no-head-lock", "short-lock"
+PATCHES = {
+    VARIANT: REPO / "docs/testing/evidence/no-head-lock.patch",
+    SHORT_LOCK: REPO / "docs/testing/evidence/short-lock-prototype.patch",
+}
 AMOUNT = 100
 DEPOSIT = 100_000_000
 K6_STARTUP_SECONDS = 5
@@ -79,18 +82,20 @@ STATEMENTS = (
     ("SET LOCAL", BEFORE_HEAD, "set timeouts"),
     ("SELECT id, account_type, currency, stored_balance FROM accounts", BEFORE_HEAD, "lock wallets"),
 )
+# The short-lock version sends these before it takes the head lock.
+MOVED_BEFORE_HEAD = {SHORT_LOCK: {"find reference", "insert transaction", "update balance"}}
 
 
-def statement(query):
+def statement(query, variant=BASELINE):
     """The phase and label of a statement from pg_stat_activity; the phase is None when it is not a transfer's."""
     text = " ".join(query.split())
     for prefix, phase, label in STATEMENTS:
         if text.startswith(prefix):
-            return phase, label
+            return BEFORE_HEAD if label in MOVED_BEFORE_HEAD.get(variant, ()) else phase, label
     return None, "unrecognised: " + text[:80]
 
 
-def classify(state, wait_type, wait_event, query, touched_head):
+def classify(state, wait_type, wait_event, query, touched_head, variant=BASELINE):
     """The class of one application session.
 
     ``touched_head`` is whether the session's open transaction has a lock on the chain_head table. The claim and
@@ -98,7 +103,7 @@ def classify(state, wait_type, wait_event, query, touched_head):
     """
     if state == "idle":
         return IDLE
-    phase, _ = statement(query)
+    phase, _ = statement(query, variant)
     if phase == HEAD and state == "active":
         return HEAD_WAIT if wait_type == "Lock" else HEAD_STATEMENT
     if phase in (HEAD, AFTER_HEAD) or phase == COMMIT and touched_head:
@@ -158,11 +163,11 @@ def sampler(container, output):
                 process.wait()
 
 
-def read_samples(lines, start, end):
+def read_samples(lines, start, end, variant=BASELINE):
     """Averages over every sample taken between ``start`` and ``end``."""
     classes, detail, waiters_per_sample = Counter(), Counter(), Counter()
     times, sessions_seen, totals = [], [], []
-    several_holders = misfits = head_mismatches = 0
+    several_holders = misfits = head_mismatches = early_heads = 0
     head, sessions = set(), []
     for line in lines:
         kind, *fields = line.rstrip("\n").split("\t")
@@ -176,12 +181,13 @@ def read_samples(lines, start, end):
                 sample = Counter()
                 for pid, state, wait_type, wait_event, query in sessions:
                     touched = pid in head
-                    name = classify(state, wait_type, wait_event, query, touched)
-                    phase, label = statement(query)
+                    name = classify(state, wait_type, wait_event, query, touched, variant)
+                    phase, label = statement(query, variant)
                     sample[name] += 1
                     if state != "idle":
                         misfits += phase is None
                         head_mismatches += phase == AFTER_HEAD and not touched
+                        early_heads += phase == BEFORE_HEAD and touched
                         detail[name, label, state, wait_type, wait_event] += 1
                 classes += sample
                 waiters_per_sample[sample[HEAD_WAIT]] += 1
@@ -205,6 +211,7 @@ def read_samples(lines, start, end):
         "samples_where_classes_do_not_add_up": sum(a != b for a, b in zip(sessions_seen, totals)),
         "unrecognised_statements": misfits,
         "after_head_without_head_table_lock": head_mismatches,
+        "before_head_with_head_table_lock": early_heads,
         "samples_with_more_than_one_holder": several_holders,
         "samples_by_head_waiters": {str(key): waiters_per_sample[key] for key in sorted(waiters_per_sample)},
         "observations": [
@@ -218,7 +225,7 @@ def read_samples(lines, start, end):
 # One run
 # ---------------------------------------------------------------------------------------------------------------
 
-def drive(base, pairs, container, directory, warmup, measured, sampled):
+def drive(base, pairs, container, directory, variant, warmup, measured, sampled):
     """Load the API with k6 and, when asked, sample the database during the measured window only."""
     start = time.time() + K6_STARTUP_SECONDS + warmup
     end = start + measured
@@ -248,7 +255,7 @@ def drive(base, pairs, container, directory, warmup, measured, sampled):
     waits = None
     if sampled:
         with samples.open(encoding="utf-8") as lines:
-            waits = read_samples(lines, start, end)
+            waits = read_samples(lines, start, end, variant)
     return report, waits
 
 
@@ -306,10 +313,10 @@ def transfer_run(context, variant, clients, warmup, measured, sampled=True, depo
             pairs = [(ledger.wallet(), ledger.wallet()) for _ in range(clients)]
             for sender, _ in pairs:
                 ledger.deposit(sender, deposit)
-            report, waits = drive(base, pairs, container, directory, warmup, measured, sampled)
+            report, waits = drive(base, pairs, container, directory, variant, warmup, measured, sampled)
             entries = check_ledger(ledger, container, pairs, report["posted"])
             reconciliation = None
-            if variant == BASELINE:
+            if variant != VARIANT:
                 reconciliation = ledger.reconciled()["status"]
     latency = report["latency"]
     rate = latency["count"] / measured
@@ -341,19 +348,19 @@ def old_method_run(context):
 # Builds and environment
 # ---------------------------------------------------------------------------------------------------------------
 
-def build(directory):
-    """Package the committed source twice in a scratch copy: as it is, then with the measurement-only patch."""
+def build(directory, variants):
+    """Package the committed source in scratch copies: as it is, and once with each patch."""
     check(not command("git", "status", "--porcelain", "src", "pom.xml", cwd=REPO), "src/ and pom.xml must be clean")
-    source = directory / "source"
-    source.mkdir(parents=True)
     archive = subprocess.run(("git", "archive", "HEAD", "pom.xml", "mvnw", ".mvn", "config", "src"), cwd=REPO,
                              check=True, stdout=subprocess.PIPE).stdout
-    subprocess.run(("tar", "-x", "-C", str(source)), input=archive, check=True)
     jars = {}
-    for variant in (BASELINE, VARIANT):
-        if variant == VARIANT:
-            subprocess.run(("git", "apply", str(PATCH)), cwd=source, check=True)
-        done = subprocess.run(("./mvnw", "-B", "-q", "-DskipTests", "clean", "package"), cwd=source,
+    for variant in variants:
+        source = directory / variant
+        source.mkdir()
+        subprocess.run(("tar", "-x", "-C", str(source)), input=archive, check=True)
+        if variant in PATCHES:
+            subprocess.run(("git", "apply", str(PATCHES[variant])), cwd=source, check=True)
+        done = subprocess.run(("./mvnw", "-B", "-q", "-DskipTests", "package"), cwd=source,
                               env=clean_java_env(), capture_output=True, text=True)
         check(done.returncode == 0, f"The {variant} build failed: {done.stdout[-2000:]}")
         jar, = source.glob("target/financial-ledger-api-*.jar")
@@ -421,7 +428,8 @@ def environment(context):
         "hikari_maximum_pool_size": "10 (HikariCP default; the application does not set it)",
         "git_revision": command("git", "rev-parse", "HEAD", cwd=REPO),
         "sha256": {Path(path).name: hashlib.sha256(Path(path).read_bytes()).hexdigest()
-                   for path in (SCRIPT, SCRIPT.with_name("transfers.js"), PATCH, *context["jars"].values())},
+                   for path in (SCRIPT, SCRIPT.with_name("transfers.js"), *context["jars"].values(),
+                                *(PATCHES[name] for name in context["jars"] if name in PATCHES))},
         "sample_interval_ms": SAMPLE_SECONDS * 1000, "probes": probes(), "at_start": machine_state(),
     }
 
@@ -470,12 +478,31 @@ def smoke_plan():
     return runs + [{"part": "expected failure", "variant": BASELINE, "clients": 2, **short, "deposit": 20 * AMOUNT}]
 
 
+def short_lock_plan():
+    runs = [{"part": "E", "repeat": n, "variant": variant, "clients": 10, "warmup": 30, "measured": 60}
+            for n in range(1, 6) for variant in (BASELINE, SHORT_LOCK)]
+    return runs + [{"part": "F", "variant": variant, "clients": clients, "warmup": 15, "measured": 30}
+                   for clients in (1, 2, 5, 10, 20, 50) for variant in (BASELINE, SHORT_LOCK)]
+
+
+def short_lock_smoke_plan():
+    short = {"warmup": 4, "measured": 5}
+    runs = [{"part": "E", "repeat": 1, "variant": variant, "clients": 10, **short} for variant in (BASELINE, SHORT_LOCK)]
+    runs += [{"part": "F", "variant": variant, "clients": 1, **short} for variant in (BASELINE, SHORT_LOCK)]
+    runs.append({"part": "F", "variant": SHORT_LOCK, "clients": 50, **short})
+    return runs + [{"part": "expected failure", "variant": SHORT_LOCK, "clients": 2, **short, "deposit": 20 * AMOUNT}]
+
+
+PLANS = {"smoke": smoke_plan, "full": full_plan, "short-lock-smoke": short_lock_smoke_plan,
+         "short-lock": short_lock_plan}
+
+
 def smoke_checks(runs):
     sampled = [run["result"] for run in runs if run.get("result", {}).get("waits")]
 
     def waiters(clients):
         return [run["result"]["waits"]["average_sessions"][HEAD_WAIT] for run in runs
-                if run.get("variant") == BASELINE and run["clients"] == clients and run.get("result", {}).get("waits")]
+                if run.get("variant") in (BASELINE, SHORT_LOCK) and run["clients"] == clients and run.get("result", {}).get("waits")]
 
     failure = runs[-1].get("failed", "")
     return {
@@ -483,7 +510,13 @@ def smoke_checks(runs):
         "fsync is on in every run": all(run["result"]["postgresql"]["fsync"] == "on" for run in runs
                                         if "postgresql" in run.get("result", {}) and run["part"] != "A"),
         "head-lock waiters at 10 clients": bool(waiters(10)) and min(waiters(10)) > 0,
-        "no head-lock waiters at 1 client": waiters(1) == [0],
+        "no head-lock waiters at 1 client": bool(waiters(1)) and max(waiters(1)) == 0,
+        "one lock holder at most, except without the head lock": all(
+            run["result"]["waits"]["samples_with_more_than_one_holder"] == 0 for run in runs
+            if run.get("variant") != VARIANT and run.get("result", {}).get("waits")),
+        "reconciliation ok wherever the hash chain is kept": all(
+            run["result"]["reconciliation"] == "ok" for run in runs
+            if run.get("variant") in (BASELINE, SHORT_LOCK) and "result" in run),
         "classes add up to the application's sessions in every sample": all(
             result["waits"]["samples_where_classes_do_not_add_up"] == 0 for result in sampled),
         "every sampled statement was recognised": all(
@@ -517,20 +550,22 @@ def suspended_seconds():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("plan", choices=("smoke", "full"))
+    parser.add_argument("plan", choices=PLANS)
     parser.add_argument("--output", type=Path, required=True, help="JSON file for every run, updated after each one")
     parser.add_argument("--java", default="java")
     parser.add_argument("--pause", type=float, default=None, help="seconds to rest before each run")
     args = parser.parse_args()
-    pause = args.pause if args.pause is not None else 10 if args.plan == "full" else 0
+    pause = args.pause if args.pause is not None else 0 if "smoke" in args.plan else 10
     signal.signal(signal.SIGTERM, lambda *_: sys.exit("Stopped"))  # Unwind, so containers are removed.
 
     docker = require_local_docker()
     java, java_version = java_runtime(args.java)
     with TemporaryDirectory(prefix="ledger-latency-build-") as temp, no_suspend():
-        print("Building both jars", file=sys.stderr, flush=True)
-        context = {"docker": docker, "java": java, "java_version": java_version, "jars": build(Path(temp))}
-        plan = full_plan() if args.plan == "full" else smoke_plan()
+        plan = PLANS[args.plan]()
+        variants = dict.fromkeys(run.get("variant", BASELINE) for run in plan)
+        print("Building " + ", ".join(variants), file=sys.stderr, flush=True)
+        context = {"docker": docker, "java": java, "java_version": java_version,
+                   "jars": build(Path(temp), variants)}
         report = {"plan": args.plan, "environment": environment(context), "runs": []}
         for number, run in enumerate(plan, 1):
             time.sleep(pause)
@@ -548,7 +583,7 @@ def main():
             report["runs"].append(record)
             report["medians"] = medians(report["runs"])
             args.output.write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
-        if args.plan == "smoke":
+        if "smoke" in args.plan:
             report["checks"] = smoke_checks(report["runs"])
             args.output.write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
             print(json.dumps(report["checks"], indent=2))

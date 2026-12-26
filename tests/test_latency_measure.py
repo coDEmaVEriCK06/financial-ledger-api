@@ -33,6 +33,14 @@ def test_classify(state, wait_type, wait_event, query, touched_head, expected):
     assert measure.classify(state, wait_type, wait_event, query, touched_head) == expected
 
 
+def test_the_short_lock_version_updates_balances_before_it_holds_the_head():
+    balance = "UPDATE accounts SET stored_balance = stored_balance + $1 WHERE id = $2"
+    assert measure.classify("active", "", "", balance, True) == measure.HOLD_RUNNING
+    assert measure.classify("active", "", "", balance, False, measure.SHORT_LOCK) == measure.OTHER_WORK
+    assert measure.classify("active", "", "", INSERT_ENTRY, True, measure.SHORT_LOCK) == measure.HOLD_RUNNING
+    assert measure.classify("active", "IO", "WalSync", "COMMIT", True, measure.SHORT_LOCK) == measure.HOLD_COMMIT
+
+
 def test_samples_outside_the_window_are_ignored_and_classes_add_up():
     sample = ["L\t1", "L\t2", "A\t1\tactive\tIO\tWalSync\tCOMMIT", f"A\t2\tactive\tLock\ttuple\t{LOCK_HEAD}",
               "A\t3\tidle\tClient\tClientRead\tCOMMIT"]

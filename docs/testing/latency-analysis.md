@@ -1,12 +1,12 @@
 # Where transfer latency comes from
 
-This measures how much of a transfer's time is spent waiting for the chain-head lock ([ADR-004](../adr/ADR-004-tamper-evidence.md)), what the lock holder does meanwhile, and how fast transfers are without that lock (NFR-1, TBD-12). It reports findings only.
+This measures how much of a transfer's time is spent waiting for the chain-head lock ([ADR-004](../adr/ADR-004-tamper-evidence.md)), what the lock holder does meanwhile, and how fast transfers are without that lock (NFR-1, TBD-12). It then compares the baseline with a prototype that holds the lock more briefly ([A shorter head lock](#a-shorter-head-lock)). It reports findings only.
 
 **These numbers cannot be compared directly with the earlier Windows results** in the [load-test evidence](load-test-evidence.md). The laptop, operating system, Docker setup, load client and warm-up all differ.
 
 ## Findings
 
-At ten clients, each with its own wallet pair, medians of five runs:
+From the first measurement, on 25 December 2026. At ten clients, each with its own wallet pair, medians of five runs:
 
 - **81.2% of request time was spent waiting for the chain-head lock**: 23.0 ms of a 28.3 ms mean. The five runs ranged from 81.1% to 81.3%.
 - **Without the lock, the mean fell from 28.3 ms to 5.3 ms**, p95 from 61.6 ms to 9.0 ms, and throughput rose from 350 to 1,870 requests/s. The 23.1 ms difference in the mean agrees with the 23.0 ms wait that the sampler measured separately.
@@ -200,6 +200,213 @@ Milliseconds per transfer by statement, over all five baseline runs:
 | Read posted transfer (1) | 0.03 | 0.12 |
 | Complete key (1) | 0.08 | 0.07 |
 
+## A shorter head lock
+
+A second measurement compared the baseline with a prototype that holds the chain-head lock more briefly. The hash format, the synchronous chain and the schema are the same. The prototype exists only as [`short-lock-prototype.patch`](evidence/short-lock-prototype.patch); `src/` is unchanged. [Every run is in one JSON file](evidence/short-lock-latency.json).
+
+At ten clients, medians of five alternating runs:
+
+- **The hold fell from 2.26 ms to 0.92 ms per transfer.** Throughput went from 434 to 1,062 requests/s, the mean from 22.9 ms to 9.3 ms and p95 from 55.3 ms to 21.8 ms.
+- **The head lock was still where most of the time went.** 69.2% of request time was spent waiting for it (baseline 81.4%), and some transfer held it in 97% of samples.
+- **The commit became almost as large a part of the hold as the gaps between statements.** Commit or WAL was 34.1% of the hold and idle in transaction 36.0%. The commit itself did not get shorter: 0.31 ms against 0.27 ms.
+- **From five clients up, throughput was flat** at 1,173 to 1,192 requests/s. The baseline fell from 398 at two clients to 331 at fifty.
+
+### Order of the prototype
+
+1. Set the timeouts and lock the accounts in ascending ID order, as today.
+2. Look up the reference and check the business rules. A rejection or a reference replay stops here and never takes the head lock.
+3. Insert the `transactions` row with `ON CONFLICT (reference_id) DO NOTHING`. If no row went in, look the reference up again and answer with the replay or `REFERENCE_ID_REUSED`.
+4. Update both balances and render the response from values in memory.
+5. Lock the chain head, insert both entries in one statement, advance the head, complete the key, commit.
+
+The baseline sends 12 statements and `COMMIT` after taking the lock. The prototype sends 3 and `COMMIT`. **The order is not the only difference:** a transfer also sends 5 fewer statements in total, because the currency, both account types and the response come from memory (4 queries) and the two entry inserts became one.
+
+### Method
+
+The runner, load, sampler and checks are those described above, with these differences:
+
+- **Part E** is 10 clients, 5 runs of each version, alternating (30 s warm-up, 60 s measured). **Part F** is 1 to 50 clients, one run each (15 s and 30 s).
+- Balances, entry counts and reconciliation were checked after every run of both versions. All were `ok`.
+- For the prototype, the reference lookup, the `transactions` insert and the balance updates count as "claim or other work", because they run before the lock.
+
+The run was on 26 December 2026 (IST), on the same laptop and software versions as above, on AC power in the `balanced` profile, from source `d72ee73`. It took 32 minutes. All 22 planned runs succeeded and none was repeated. A desktop chat application and a browser were open when it started; the chat application was using about 40% of one core.
+
+### E. Ten clients, baseline and short lock
+
+| Version | Run | Requests/s | Mean (ms) | p50 (ms) | p95 (ms) | p99 (ms) | Max (ms) | Load average before | CPU °C before |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Baseline | 1 | 414 | 23.98 | 14.68 | 60.35 | 75.97 | 113.24 | 1.5 | 45 |
+| Baseline | 2 | 497 | 19.98 | 11.20 | 51.98 | 67.91 | 146.36 | 3.6 | 50 |
+| Baseline | 3 | 434 | 22.90 | 16.84 | 55.27 | 69.80 | 102.92 | 3.7 | 53 |
+| Baseline | 4 | 479 | 20.74 | 14.33 | 51.05 | 66.01 | 126.74 | 4.5 | 53 |
+| Baseline | 5 | 402 | 24.70 | 15.38 | 61.39 | 76.65 | 127.51 | 3.0 | 55 |
+| **Baseline** | **Median** | **434** | **22.90** | **14.68** | **55.27** | **69.80** | **126.74** |  |  |
+| Short lock | 1 | 1059 | 9.34 | 6.24 | 22.17 | 29.85 | 78.95 | 2.4 | 47 |
+| Short lock | 2 | 1072 | 9.23 | 6.17 | 21.78 | 28.74 | 83.78 | 2.6 | 48 |
+| Short lock | 3 | 1027 | 9.63 | 6.53 | 22.82 | 30.30 | 86.18 | 3.1 | 49 |
+| Short lock | 4 | 1127 | 8.78 | 5.69 | 20.33 | 29.71 | 117.22 | 2.7 | 48 |
+| Short lock | 5 | 1062 | 9.32 | 6.03 | 21.61 | 35.52 | 202.43 | 2.3 | 44 |
+| **Short lock** | **Median** | **1062** | **9.32** | **6.17** | **21.78** | **29.85** | **86.18** |  |  |
+
+### F. One to fifty clients, one run each
+
+| Clients | Version | Requests/s | Mean (ms) | p50 (ms) | p95 (ms) | p99 (ms) | Max (ms) | Load average before | CPU °C before |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | Baseline | 184 | 5.24 | 4.99 | 9.12 | 11.49 | 36.40 | 3.5 | 47 |
+| 1 | Short lock | 284 | 3.37 | 2.84 | 6.43 | 7.82 | 28.93 | 2.3 | 43 |
+| 2 | Baseline | 398 | 4.85 | 4.81 | 7.33 | 8.48 | 43.50 | 2.1 | 49 |
+| 2 | Short lock | 510 | 3.76 | 3.54 | 6.07 | 7.34 | 44.85 | 2.7 | 43 |
+| 5 | Baseline | 362 | 13.62 | 12.76 | 25.27 | 34.88 | 66.85 | 2.2 | 44 |
+| 5 | Short lock | 1191 | 4.11 | 3.98 | 5.86 | 7.67 | 65.15 | 2.4 | 44 |
+| 10 | Baseline | 360 | 27.53 | 24.09 | 60.67 | 77.29 | 115.04 | 2.4 | 48 |
+| 10 | Short lock | 1192 | 8.30 | 5.46 | 19.47 | 25.20 | 131.16 | 2.3 | 44 |
+| 20 | Baseline | 345 | 57.79 | 57.04 | 98.34 | 118.64 | 173.76 | 2.8 | 49 |
+| 20 | Short lock | 1178 | 16.88 | 14.84 | 32.67 | 42.06 | 111.68 | 2.1 | 44 |
+| 50 | Baseline | 331 | 150.67 | 142.80 | 285.28 | 366.19 | 808.21 | 2.8 | 50 |
+| 50 | Short lock | 1173 | 42.51 | 37.94 | 81.98 | 108.45 | 202.50 | 2.3 | 44 |
+
+### Share of request time spent waiting for the head lock
+
+| Version | Run (part E) | Average head-lock waiters | Requests/s | Mean (ms) | Requests in flight | Share | Head-lock wait per request (ms) | Head-lock hold per request (ms) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Baseline | 1 | 8.078 | 414.0 | 23.979 | 9.927 | 81.4% | 19.51 | 2.39 |
+| Baseline | 2 | 8.072 | 496.9 | 19.983 | 9.928 | 81.3% | 16.25 | 1.99 |
+| Baseline | 3 | 8.076 | 433.6 | 22.897 | 9.927 | 81.4% | 18.63 | 2.26 |
+| Baseline | 4 | 8.074 | 478.9 | 20.735 | 9.931 | 81.3% | 16.86 | 2.06 |
+| Baseline | 5 | 8.080 | 401.8 | 24.699 | 9.925 | 81.4% | 20.11 | 2.45 |
+| **Baseline** | **Median** | **8.076** | **433.6** | **22.897** | **9.927** | **81.4%** | **18.63** | **2.26** |
+| Short lock | 1 | 6.843 | 1058.6 | 9.340 | 9.888 | 69.2% | 6.46 | 0.92 |
+| Short lock | 2 | 6.805 | 1071.7 | 9.226 | 9.887 | 68.8% | 6.35 | 0.90 |
+| Short lock | 3 | 6.806 | 1027.2 | 9.625 | 9.887 | 68.8% | 6.63 | 0.95 |
+| Short lock | 4 | 6.854 | 1126.8 | 8.777 | 9.890 | 69.3% | 6.08 | 0.86 |
+| Short lock | 5 | 6.860 | 1062.0 | 9.315 | 9.893 | 69.3% | 6.46 | 0.92 |
+| **Short lock** | **Median** | **6.843** | **1062.0** | **9.315** | **9.888** | **69.2%** | **6.46** | **0.92** |
+
+By number of clients (part F, one run each). As above, at twenty and fifty clients the share counts only waits inside PostgreSQL.
+
+| Clients | Version | Average head-lock waiters | Requests in flight | Share | Wait per request (ms) | Hold per request (ms) | In flight without an active database session | As a share of in flight |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | Baseline | 0.00 | 0.96 | 0.0% | 0.00 | 2.39 | 0.26 | 27.5% |
+| 1 | Short lock | 0.00 | 0.96 | 0.0% | 0.00 | 0.84 | 0.27 | 28.8% |
+| 2 | Baseline | 0.20 | 1.93 | 10.2% | 0.50 | 2.32 | 0.36 | 18.4% |
+| 2 | Short lock | 0.07 | 1.92 | 3.6% | 0.14 | 1.00 | 0.43 | 22.3% |
+| 5 | Baseline | 3.09 | 4.92 | 62.7% | 8.53 | 2.72 | 0.36 | 7.4% |
+| 5 | Short lock | 1.91 | 4.89 | 39.1% | 1.60 | 0.82 | 0.57 | 11.7% |
+| 10 | Baseline | 8.06 | 9.92 | 81.2% | 22.36 | 2.73 | 0.34 | 3.5% |
+| 10 | Short lock | 6.86 | 9.89 | 69.4% | 5.76 | 0.82 | 0.59 | 5.9% |
+| 20 | Baseline | 8.29 | 19.93 | 41.6% | 24.03 | 2.84 | 10.13 | 50.9% |
+| 20 | Short lock | 7.22 | 19.88 | 36.3% | 6.13 | 0.83 | 10.22 | 51.4% |
+| 50 | Baseline | 8.28 | 49.92 | 16.6% | 24.98 | 2.96 | 40.11 | 80.3% |
+| 50 | Short lock | 7.23 | 49.88 | 14.5% | 6.16 | 0.83 | 40.24 | 80.7% |
+
+### What the sessions and the lock holder were doing
+
+Average sessions per class at ten clients, median of five runs:
+
+| Class | Baseline | Short lock |
+|---|---:|---:|
+| Waiting for the head lock | 8.076 | 6.843 |
+| Waiting for another lock | 0.000 | 0.000 |
+| Running the head-lock statement, not waiting | 0.109 | 0.191 |
+| Holding: idle in transaction | 0.484 | 0.349 |
+| Holding: commit or WAL | 0.124 | 0.331 |
+| Holding: other wait | 0.071 | 0.032 |
+| Holding: running | 0.303 | 0.255 |
+| Claim or other work | 0.422 | 1.315 |
+| Idle | 0.405 | 0.679 |
+
+What the holder spends its time on:
+
+| Version | While holding the head lock | Run 1 | Run 2 | Run 3 | Run 4 | Run 5 | Median share | Per transfer (ms) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Baseline | Idle in transaction | 48.7% | 49.1% | 49.3% | 48.8% | 50.0% | 49.1% | 1.12 |
+| Baseline | Commit or WAL | 11.5% | 12.9% | 12.6% | 13.3% | 12.5% | 12.6% | 0.27 |
+| Baseline | Other wait | 7.2% | 7.2% | 7.3% | 7.2% | 6.9% | 7.2% | 0.17 |
+| Baseline | Running | 32.6% | 30.8% | 30.8% | 30.7% | 30.6% | 30.8% | 0.70 |
+| Short lock | Idle in transaction | 36.0% | 38.0% | 37.9% | 34.6% | 35.7% | 36.0% | 0.33 |
+| Short lock | Commit or WAL | 34.1% | 32.6% | 33.3% | 35.6% | 34.9% | 34.1% | 0.31 |
+| Short lock | Other wait | 3.6% | 3.0% | 3.3% | 4.0% | 3.2% | 3.3% | 0.03 |
+| Short lock | Running | 26.3% | 26.4% | 25.5% | 25.8% | 26.2% | 26.2% | 0.24 |
+
+Milliseconds per transfer by statement while holding the lock, over all five runs of each version:
+
+| Statement | Baseline: times | Running | Idle after it | Short lock: times | Running | Idle after it |
+|---|---:|---:|---:|---:|---:|---:|
+| Lock chain head | 1 | not counted | 0.15 | 1 | not counted | 0.13 |
+| Find reference | 1 | 0.03 | 0.12 | before the lock |  |  |
+| Insert transaction | 1 | 0.16 | 0.10 | before the lock |  |  |
+| Read transaction currency | 1 | 0.01 | 0.06 | not sent |  |  |
+| Read entry account | 2 | 0.04 | 0.18 | not sent |  |  |
+| Insert ledger entries | 2 | 0.24 | 0.14 | 1 | 0.14 | 0.08 |
+| Update balance | 2 | 0.06 | 0.12 | before the lock |  |  |
+| Advance chain head | 1 | 0.06 | 0.06 | 1 | 0.05 | 0.07 |
+| Read posted transfer | 1 | 0.02 | 0.09 | not sent |  |  |
+| Complete key | 1 | 0.07 | 0.06 | 1 | 0.05 | 0.05 |
+
+### Lock analysis
+
+Every lock and possible wait, in the order the prototype takes them:
+
+| Operation | 1 | 2 | 3 | 4 |
+|---|---|---|---|---|
+| Deposit | Funding account and wallet, ascending ID | `reference_id` unique index | Chain head | Own key row |
+| Transfer | Both wallets, ascending ID | `reference_id` unique index | Chain head | Own key row |
+| Reversal | Both wallets, ascending ID | Shared key lock on the original transfer (never waits) | Chain head | None: a reversal has no key |
+| Claim, takeover, release | One key row | | | |
+| Expiry job | Expired key rows only | | | |
+
+**No cycle is possible.**
+
+- **The deadlock in [ADR-003](../adr/ADR-003-idempotency.md) section 6** needs a head holder that waits for a `reference_id`. Here each posting inserts its only reference before it asks for the head, so the holder never does.
+- **The head holder** touches only its own rows, and indexes that only a head holder writes to. The one thing it can wait for is its own key row, as today. A takeover, release or expiry that has that row never waits for the head.
+- **Accounts** are taken before everything else in ascending order, so postings that wait for accounts hold nothing that a later step needs.
+- **Two reversals of one transfer** are serialised by the wallet locks, so the already-reversed check is safe without the head lock.
+- **Two postings with one reference:** if they share an account, the account lock serialises them. If not, the second waits at `ON CONFLICT` until the first commits or rolls back, within the posting's 2 s lock timeout.
+
+A 20-second stress run with 16 clients (deposits, transfers, raced reversals, shared references and forced takeovers) ended with 0 deadlocks, no 5xx, no PostgreSQL errors and reconciliation `ok` for the baseline, the prototype and the rejected order below. This supports the analysis but does not prove it.
+
+This order departs from ADR-003 section 6, which puts the reference lookup and the `transactions` insert after the head lock.
+
+### Rejected order: completing the key before the head lock
+
+The first design completed the key before taking the head lock, so that one statement fewer ran under it. **It breaks the immediate 409 of FR-2.8.** The uncommitted key update stays open while the posting queues for the head. A duplicate's claim is an `INSERT ... ON CONFLICT DO NOTHING` on the same key, and PostgreSQL makes it wait until that update commits.
+
+The probe held the chain head for 1.5 s from another session. It sent one transfer, then nine duplicates with the same key and one unrelated wallet read ([evidence](evidence/short-lock-order-probe.json), which also holds the stress results):
+
+| Version | The nine duplicates got | Slowest duplicate (ms) | Unrelated read (ms) |
+|---|---|---:|---:|
+| Baseline | 9 × 409 | 44 | 9 |
+| Key completed before the head lock (rejected) | 9 × 201 replay, after waiting | 1,034 | 924 |
+| Key completed last (the prototype) | 9 × 409 | 35 | 7 |
+
+The unrelated read was slow because the waiting duplicates used up the ten connections. No money was posted twice. The rejected order was not measured for latency and its patch is not kept.
+
+### Tests
+
+Run on scratch copies; no test was edited.
+
+| Version | `./mvnw verify` | 2,000 random sequences | 200 concurrent batches |
+|---|---|---|---|
+| Baseline | 278 of 278 pass | not run | not run |
+| Key completed before the head lock (rejected) | 3 of 278 fail | 0 violations | 0 violations |
+| Key completed last (the prototype) | 278 of 278 pass | 0 violations (2 × 1,000) | 0 violations |
+
+The three failures of the rejected order:
+
+- `concurrentSameKeyRequestReturns409WithoutChangingTheClaim` checks a guarantee, FR-2.8, and the guarantee was broken.
+- `aClaimLostOnceIsReclaimedAndPostsExactlyOnce` and `aClaimLostOnEveryAttemptEndsIn503WithNothingCommitted` failed only because of the changed order. They delete the claim after the head lock, when the posting had already locked that row.
+
+The property tests did not catch the 409 problem, because they accept either a 409 or a replay for a concurrent duplicate.
+
+### Limits of this comparison
+
+The [limits](#limits) below apply here too. In addition:
+
+- **The two days differ.** The baseline median at ten clients was 434 requests/s here and 350 on 25 December, and its five runs spread more (402 to 497, against 348 to 366). The cause was not measured. Compare versions within one day's alternating runs, not across days; the version without the head lock was not run again.
+- **Transfers only.** Each client had its own wallet pair, so deposits, reversals and several clients sharing a wallet were not timed.
+- **Two holders in one sample.** 3 of 48,000 samples (1 baseline, 2 short lock) showed two sessions as holders. Only one transaction can hold the row lock; the sampler reads the sessions one after another, so a hand-over during a reading can look like this.
+- **One slow request.** Run 5 of the short lock had a maximum of 202 ms, against 79 to 117 ms in the other four. The cause was not measured.
+
 ## Limits
 
 - **One laptop.** k6, the API and PostgreSQL shared eight cores of two different kinds, in the `balanced` power profile.
@@ -209,7 +416,7 @@ Milliseconds per transfer by statement, over all five baseline runs:
 - **Not only the lock.** The version without the lock also saves one `UPDATE` and one round trip, so the whole gain cannot be credited to the lock. At one client, where nobody waits, its mean was 5.29 ms against 6.22 ms, from one run each. In the other direction, commits took longer without the lock (0.90 ms against 0.30 ms per transfer at ten clients), mostly waiting for another session's WAL write.
 - **Sampling.** PostgreSQL reads a session's state and its wait event at slightly different moments, so a few observations mix two. No baseline sample showed two holders at once.
 - **Part C has one run per point.** One client was slower per request than two in both versions (6.22 ms against 4.27 ms in the baseline). The cause was not measured.
-- **Window.** The baseline at ten clients reached 394 requests/s in part C (15 s warm-up, 30 s measured) and a median of 350 in part B (30 s and 60 s). Results therefore depend on when and how long the window is. The cause was not measured.
+- **Window.** The baseline at ten clients reached 394 requests/s in part C (15 s warm-up, 30 s measured) and a median of 350 in part B (30 s and 60 s). The next day the difference went the other way (360 in part F, 434 in part E), so the length of the window alone does not explain it. The cause was not measured.
 - **Run-to-run spread.** The fifth run without the head lock was slower than the other four (1,603 requests/s against 1,825 to 1,976). It is kept in the median.
 - **Load average.** Runs started ten seconds after the previous one, so the load average before a run mostly shows the run before it.
 
@@ -220,6 +427,8 @@ On Linux with Docker, Java 21, Python 3 and `systemd-inhibit`, on AC power and o
 ```bash
 python3 scripts/latency/measure.py smoke --output /tmp/latency-smoke.json   # about 4 minutes, checks the method
 python3 scripts/latency/measure.py full --output transfer-latency.json      # about 41 minutes
+python3 scripts/latency/measure.py short-lock-smoke --output /tmp/short-lock-smoke.json   # checks the short-lock method
+python3 scripts/latency/measure.py short-lock --output short-lock-latency.json            # about 32 minutes
 ```
 
-The runner builds both versions from the committed source in a temporary folder. It uses a local Docker engine only and removes the containers it created. A failed run stays in the JSON file with its reason and is never repeated.
+The runner builds the versions it needs from the committed source in a temporary folder. It uses a local Docker engine only and removes the containers it created. A failed run stays in the JSON file with its reason and is never repeated.

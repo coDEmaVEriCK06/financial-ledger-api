@@ -1,0 +1,286 @@
+PROTOTYPE, NOT FOR MERGING AS IT IS.
+
+A shorter chain-head lock, measured in docs/testing/latency-analysis.md. The hash format, the synchronous chain and
+the schema are unchanged. scripts/latency/measure.py applies it to a scratch copy outside the repository.
+
+diff --git a/src/main/java/io/github/oct8hacker/ledger/chain/JdbcLedgerChain.java b/src/main/java/io/github/oct8hacker/ledger/chain/JdbcLedgerChain.java
+index 7e337a9..f626761 100644
+--- a/src/main/java/io/github/oct8hacker/ledger/chain/JdbcLedgerChain.java
++++ b/src/main/java/io/github/oct8hacker/ledger/chain/JdbcLedgerChain.java
+@@ -7,6 +7,8 @@ import java.time.temporal.ChronoUnit;
+ import java.util.ArrayList;
+ import java.util.HexFormat;
+ import java.util.List;
++import java.util.Map;
++import java.util.UUID;
+ import org.springframework.jdbc.core.JdbcTemplate;
+ import org.springframework.stereotype.Service;
+ import org.springframework.transaction.annotation.Propagation;
+@@ -45,12 +47,41 @@ public class JdbcLedgerChain implements LedgerChain {
+         throw new IllegalStateException("Call lockHead before appending or advancing in this posting transaction");
+     }
+
+-    public List<ChainedEntry> append(List<NewEntry> entries) {
++    private static void requirePair(List<NewEntry> entries) {
+         if (entries.size() != 2 || !"D".equals(entries.get(0).direction()) || !"C".equals(entries.get(1).direction())
+                 || !entries.get(0).transactionId().equals(entries.get(1).transactionId())
+                 || entries.get(0).amount() != entries.get(1).amount()) {
+             throw new IllegalArgumentException("Expected a debit and credit for the same transaction and amount");
+         }
++    }
++
++    /** PROTOTYPE: two hashes and one INSERT, with no query. */
++    public List<ChainedEntry> append(List<NewEntry> entries, String currency, Map<UUID, String> accountTypes) {
++        requirePair(entries);
++        Head head = requireLockedHead();
++        List<ChainedEntry> result = new ArrayList<>(2);
++        List<Object> values = new ArrayList<>(18);
++        for (NewEntry entry : entries) {
++            long seq = Math.incrementExact(head.sequence());
++            Instant time = clock.instant().truncatedTo(ChronoUnit.MICROS);
++            byte[] hash = key.hash(head.hash(), seq, entry.id(), entry.transactionId(),
++                    accountTypes.get(entry.accountId()), entry.accountId(), entry.direction(), entry.amount(),
++                    currency, time);
++            values.addAll(List.of(entry.id(), entry.transactionId(), entry.accountId(), entry.direction(),
++                    entry.amount(), seq, head.hash(), hash, Timestamp.from(time)));
++            result.add(new ChainedEntry(entry.id(), seq, HexFormat.of().formatHex(hash), time));
++            head = new Head(seq, hash);
++        }
++        db.update("""
++                INSERT INTO ledger_entries (id, transaction_id, account_id, direction, amount, chain_seq,
++                    prev_hash, entry_hash, format_version, key_id, created_at)
++                VALUES (?,?,?,?,?,?,?,?,1,1,?), (?,?,?,?,?,?,?,?,1,1,?)
++                """, values.toArray());
++        return List.copyOf(result);
++    }
++
++    public List<ChainedEntry> append(List<NewEntry> entries) {
++        requirePair(entries);
+         Head head = requireLockedHead();
+         List<ChainedEntry> result = new ArrayList<>(2);
+         String currency = db.queryForObject("SELECT currency FROM transactions WHERE id=?", String.class,
+diff --git a/src/main/java/io/github/oct8hacker/ledger/chain/LedgerChain.java b/src/main/java/io/github/oct8hacker/ledger/chain/LedgerChain.java
+index b37beab..b50fa6b 100644
+--- a/src/main/java/io/github/oct8hacker/ledger/chain/LedgerChain.java
++++ b/src/main/java/io/github/oct8hacker/ledger/chain/LedgerChain.java
+@@ -2,6 +2,7 @@ package io.github.oct8hacker.ledger.chain;
+
+ import java.time.Instant;
+ import java.util.List;
++import java.util.Map;
+ import java.util.UUID;
+
+ public interface LedgerChain {
+@@ -10,5 +11,12 @@ public interface LedgerChain {
+
+     void lockHead();
+     List<ChainedEntry> append(List<NewEntry> entries);
++
++    /**
++     * PROTOTYPE: appends the debit and the credit in one statement and runs no query. The caller read the
++     * currency and both account types from rows it still holds FOR UPDATE.
++     */
++    List<ChainedEntry> append(List<NewEntry> entries, String currency, Map<UUID, String> accountTypes);
++
+     void advanceHead(ChainedEntry last);
+ }
+diff --git a/src/main/java/io/github/oct8hacker/ledger/idempotency/ReferenceIndex.java b/src/main/java/io/github/oct8hacker/ledger/idempotency/ReferenceIndex.java
+index 100d155..1dd9083 100644
+--- a/src/main/java/io/github/oct8hacker/ledger/idempotency/ReferenceIndex.java
++++ b/src/main/java/io/github/oct8hacker/ledger/idempotency/ReferenceIndex.java
+@@ -16,7 +16,7 @@ public class ReferenceIndex {
+         this.db = db;
+     }
+
+-    /** The posting caller holds the chain-head lock before looking up a reference. */
++    /** PROTOTYPE: the posting caller holds its account locks, not the chain head. */
+     @Transactional(propagation = Propagation.MANDATORY)
+     public Optional<ExistingTransaction> find(String referenceId) {
+         return db.query("""
+diff --git a/src/main/java/io/github/oct8hacker/ledger/posting/PostingRepository.java b/src/main/java/io/github/oct8hacker/ledger/posting/PostingRepository.java
+index 0835fcf..7ac2864 100644
+--- a/src/main/java/io/github/oct8hacker/ledger/posting/PostingRepository.java
++++ b/src/main/java/io/github/oct8hacker/ledger/posting/PostingRepository.java
+@@ -70,13 +70,16 @@ class PostingRepository {
+         return locked;
+     }
+
+-    void insertTransaction(UUID id, String type, String currency, String referenceId, byte[] fingerprint,
++    /** PROTOTYPE: false when another posting committed this reference first. Waits for one still uncommitted. */
++    boolean insertTransaction(UUID id, String type, String currency, String referenceId, byte[] fingerprint,
+             UUID originalTransferId, Instant createdAt) {
+-        db.update("""
++        return db.update("""
+                 INSERT INTO transactions (id, type, currency, reference_id, request_fingerprint,
+                     original_transfer_id, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)
+-                """, id, type, currency, referenceId, fingerprint, originalTransferId, Timestamp.from(createdAt));
++                ON CONFLICT (reference_id) DO NOTHING
++                """, id, type, currency, referenceId, fingerprint, originalTransferId,
++                Timestamp.from(createdAt)) == 1;
+     }
+
+     /** Relative to the stored value, never a balance computed in Java (ADR-002 §3 step 7). */
+diff --git a/src/main/java/io/github/oct8hacker/ledger/posting/PostingTransaction.java b/src/main/java/io/github/oct8hacker/ledger/posting/PostingTransaction.java
+index ed3b0c7..9415ad4 100644
+--- a/src/main/java/io/github/oct8hacker/ledger/posting/PostingTransaction.java
++++ b/src/main/java/io/github/oct8hacker/ledger/posting/PostingTransaction.java
+@@ -1,7 +1,6 @@
+ package io.github.oct8hacker.ledger.posting;
+
+ import io.github.oct8hacker.ledger.chain.LedgerChain;
+-import io.github.oct8hacker.ledger.chain.LedgerChain.ChainedEntry;
+ import io.github.oct8hacker.ledger.chain.LedgerChain.NewEntry;
+ import io.github.oct8hacker.ledger.idempotency.Claim;
+ import io.github.oct8hacker.ledger.idempotency.ExistingTransaction;
+@@ -33,11 +32,12 @@ import org.springframework.transaction.annotation.Transactional;
+  * The inner posting bean: one Read Committed transaction per attempt (ADR-001, ADR-002 §1 and §3). The outer
+  * {@link PostingService} retries it; this bean never retries and never catches database errors.
+  *
+- * <p>Steps, in the order of the posting-service interface §2: timeouts; lock the accounts in ascending ID
+- * order (a missing account is a stored 404); lock the chain head; look up the reference_id (same fingerprint:
+- * 200 replay, different: 422); business rules (422); insert the transaction; append debit then credit;
+- * update both balances relative to the stored value; advance the head; render the response; complete the
+- * key under its owner-token guard as the last write.
++ * <p>PROTOTYPE of a shorter chain-head lock. Steps: timeouts; lock the accounts in ascending ID order (a missing
++ * account is a stored 404); look up the reference_id (same fingerprint: 200 replay, different: 422); business
++ * rules (422); insert the transaction, or answer from the reference that won the race; update both balances;
++ * render the response. Only then lock the chain head, append the debit and the credit, advance the head, complete
++ * the key under its owner-token guard as the last write, and commit. Completing the key before the head lock would
++ * make a duplicate request wait for this posting instead of getting its 409 (FR-2.8).
+  */
+ @Service
+ class PostingTransaction {
+@@ -73,6 +73,7 @@ class PostingTransaction {
+             case PostingCommand.Transfer transfer -> transfer(transfer, claim.fp().hash());
+         };
+         StoredResponse response = renderer.getObject().render(outcome);
++        chainIfPosted(outcome);
+         completion.complete(claim, response);
+         attempt.bodyFinished();
+         return response;
+@@ -84,7 +85,9 @@ class PostingTransaction {
+         attempt.started();
+         hooks.attemptStarted();
+         repository.setTimeouts();
+-        StoredResponse response = renderer.getObject().render(reversal(command.transferId()));
++        PostingOutcome outcome = reversal(command.transferId());
++        StoredResponse response = renderer.getObject().render(outcome);
++        chainIfPosted(outcome);
+         attempt.bodyFinished();
+         return response;
+     }
+@@ -109,13 +112,12 @@ class PostingTransaction {
+                 || !fundingRow.currency().equals(currency.get())) {
+             return new BusinessRejection(Rejection.FUNDING_ACCOUNT_NOT_FOUND);
+         }
+-        lockHead();
+         Optional<PostingOutcome> existing = existingReference(deposit.referenceId(), fingerprint);
+         if (existing.isPresent()) {
+             return existing.get();
+         }
+-        return new Posted(write("deposit", currency.get(), deposit.referenceId(), fingerprint, null, funding,
+-                deposit.walletId(), deposit.amount()));
++        return write("deposit", currency.get(), deposit.referenceId(), fingerprint, null, funding,
++                deposit.walletId(), deposit.amount());
+     }
+
+     private PostingOutcome transfer(PostingCommand.Transfer transfer, byte[] fingerprint) {
+@@ -127,7 +129,6 @@ class PostingTransaction {
+         if (!isWallet(from) || !isWallet(to)) {
+             return new BusinessRejection(Rejection.WALLET_NOT_FOUND);
+         }
+-        lockHead();
+         Optional<PostingOutcome> existing = existingReference(transfer.referenceId(), fingerprint);
+         if (existing.isPresent()) {
+             return existing.get();
+@@ -141,8 +142,8 @@ class PostingTransaction {
+         if (from.balance() < transfer.amount()) {
+             return new BusinessRejection(Rejection.INSUFFICIENT_FUNDS);
+         }
+-        return new Posted(write("transfer", from.currency(), transfer.referenceId(), fingerprint, null, source,
+-                destination, transfer.amount()));
++        return write("transfer", from.currency(), transfer.referenceId(), fingerprint, null, source,
++                destination, transfer.amount());
+     }
+
+     private PostingOutcome reversal(UUID transferId) {
+@@ -154,8 +155,7 @@ class PostingTransaction {
+         TransactionView transfer = original.get();
+         Map<UUID, LockedAccount> locked = repository.lockAccounts(
+                 accounts(transfer.debitAccountId(), transfer.creditAccountId()));
+-        lockHead();
+-        // After the head lock, so a concurrent reversal of the same transfer has committed or not started.
++        // After the account locks, so a concurrent reversal of the same transfer has committed or not started.
+         if (!"transfer".equals(transfer.type())) {
+             return new BusinessRejection(Rejection.NOT_REVERSIBLE);
+         }
+@@ -165,8 +165,8 @@ class PostingTransaction {
+         if (locked.get(transfer.creditAccountId()).balance() < transfer.amount()) {
+             return new BusinessRejection(Rejection.INSUFFICIENT_FUNDS);
+         }
+-        return new Posted(write("reversal", transfer.currency(), null, null, transferId,
+-                transfer.creditAccountId(), transfer.debitAccountId(), transfer.amount()));
++        return write("reversal", transfer.currency(), null, null, transferId, transfer.creditAccountId(),
++                transfer.debitAccountId(), transfer.amount());
+     }
+
+     private void lockHead() {
+@@ -174,7 +174,7 @@ class PostingTransaction {
+         hooks.afterHeadLock();
+     }
+
+-    /** Step 3: an existing reference ends the posting before any business rule (ADR-002 §3, FR-2.12). */
++    /** An existing reference ends the posting before any business rule (ADR-002 §3, FR-2.12). */
+     private Optional<PostingOutcome> existingReference(String referenceId, byte[] fingerprint) {
+         Optional<ExistingTransaction> existing = references.find(referenceId);
+         if (existing.isEmpty()) {
+@@ -186,22 +186,39 @@ class PostingTransaction {
+         return Optional.of(new ReferenceReplay(repository.view(existing.get().id()).orElseThrow()));
+     }
+
+-    /** Steps 5 to 7: the transaction row, the chained debit and credit, both balances, then the head. */
+-    private TransactionView write(String type, String currency, String referenceId, byte[] fingerprint,
++    /** The transaction row and both balances. The entries follow in {@link #chainIfPosted}. */
++    private PostingOutcome write(String type, String currency, String referenceId, byte[] fingerprint,
+             UUID originalTransferId, UUID debitAccount, UUID creditAccount, long amount) {
+         UUID transactionId = UUID.randomUUID();
+         Instant createdAt = Instant.now(clock).truncatedTo(ChronoUnit.MICROS);
+-        repository.insertTransaction(transactionId, type, currency, referenceId, fingerprint, originalTransferId,
+-                createdAt);
+-        List<ChainedEntry> entries = chain.append(List.of(
+-                new NewEntry(UUID.randomUUID(), transactionId, debitAccount, "D", amount),
+-                new NewEntry(UUID.randomUUID(), transactionId, creditAccount, "C", amount)));
++        if (!repository.insertTransaction(transactionId, type, currency, referenceId, fingerprint,
++                originalTransferId, createdAt)) {
++            // Another posting committed this reference after our lookup; a new statement sees it.
++            return existingReference(referenceId, fingerprint).orElseThrow();
++        }
+         // Stored balances are credits minus debits (LD-3, LD-8).
+         repository.addToBalance(debitAccount, -amount);
+         repository.addToBalance(creditAccount, amount);
+         hooks.afterBalanceUpdate();
+-        chain.advanceHead(entries.getLast());
+-        return repository.view(transactionId).orElseThrow();
++        return new Posted(new TransactionView(transactionId, type, referenceId, createdAt, currency, amount,
++                debitAccount, creditAccount, originalTransferId));
++    }
++
++    /** Takes the chain-head lock, which rejections and reference replays never do. */
++    private void chainIfPosted(PostingOutcome outcome) {
++        if (!(outcome instanceof Posted posted)) {
++            return;
++        }
++        TransactionView view = posted.transaction();
++        // Only a deposit has a funding account, and it is the debited one; both were checked under their locks.
++        Map<UUID, String> accountTypes = Map.of(
++                view.debitAccountId(), "deposit".equals(view.type()) ? "funding" : "wallet",
++                view.creditAccountId(), "wallet");
++        List<NewEntry> entries = List.of(
++                new NewEntry(UUID.randomUUID(), view.id(), view.debitAccountId(), "D", view.amount()),
++                new NewEntry(UUID.randomUUID(), view.id(), view.creditAccountId(), "C", view.amount()));
++        lockHead();
++        chain.advanceHead(chain.append(entries, view.currency(), accountTypes).getLast());
+     }
+
+     /** The distinct accounts to lock; a transfer to the same wallet locks one row. */
