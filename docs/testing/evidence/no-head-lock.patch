@@ -1,0 +1,66 @@
+MEASUREMENT ONLY, NEVER MERGE.
+
+This patch breaks the ledger's hash chain on purpose. It exists to show how fast transfers are when postings do
+not queue on the chain head (docs/testing/latency-analysis.md). scripts/latency/measure.py applies it to a scratch
+copy outside the repository; it must never be applied to src/.
+
+diff --git a/src/main/java/io/github/oct8hacker/ledger/chain/JdbcLedgerChain.java b/src/main/java/io/github/oct8hacker/ledger/chain/JdbcLedgerChain.java
+index 7e337a9..4d9b33f 100644
+--- a/src/main/java/io/github/oct8hacker/ledger/chain/JdbcLedgerChain.java
++++ b/src/main/java/io/github/oct8hacker/ledger/chain/JdbcLedgerChain.java
+@@ -32,7 +32,9 @@ public class JdbcLedgerChain implements LedgerChain {
+
+     public void lockHead() {
+         if (!TransactionSynchronizationManager.hasResource(lockedHeadResource)) {
+-            Head head = db.queryForObject("SELECT last_seq,last_hash FROM chain_head WHERE id=1 FOR UPDATE",
++            // MEASUREMENT ONLY, NEVER MERGE: no row lock. The sequence steps by 2, one posting's two entries.
++            Head head = db.queryForObject(
++                    "SELECT nextval('measurement_only_chain_seq')-1,last_hash FROM chain_head WHERE id=1",
+                     (row, n) -> new Head(row.getLong(1), row.getBytes(2)));
+             TransactionSynchronizationManager.bindSynchronizedResource(lockedHeadResource, head);
+         }
+@@ -72,24 +74,23 @@ public class JdbcLedgerChain implements LedgerChain {
+                     INSERT INTO ledger_entries (id, transaction_id, account_id, direction, amount, chain_seq,
+                         prev_hash, entry_hash, format_version, key_id, created_at) VALUES (?,?,?,?,?,?,?,?,1,1,?)
+                     """, entry.id(), entry.transactionId(), entry.accountId(), entry.direction(), entry.amount(),
+-                    seq, head.hash(), hash, Timestamp.from(time));
++                    seq, uniquePlaceholder(), hash, Timestamp.from(time));
+             result.add(new ChainedEntry(entry.id(), seq, HexFormat.of().formatHex(hash), time));
+-            head = new Head(seq, hash);
++            // MEASUREMENT ONLY, NEVER MERGE: the next hash is computed over the same fixed previous hash.
++            head = new Head(seq, head.hash());
+         }
+         return List.copyOf(result);
+     }
+
+     public void advanceHead(ChainedEntry last) {
+         requireLockedHead();
+-        int updated = db.update("""
+-                UPDATE chain_head h SET last_seq=c.chain_seq,last_hash=c.entry_hash FROM ledger_entries c
+-                JOIN ledger_entries d ON d.transaction_id=c.transaction_id AND d.direction='D'
+-                WHERE h.id=1 AND c.id=? AND c.chain_seq=? AND c.entry_hash=? AND c.direction='C'
+-                    AND d.chain_seq=h.last_seq+1 AND c.chain_seq=d.chain_seq+1
+-                    AND d.prev_hash=h.last_hash AND c.prev_hash=d.entry_hash
+-                """, last.id(), last.sequence(), HexFormat.of().parseHex(last.hashHex()));
+-        if (updated != 1) {
+-            throw new IllegalStateException("Ledger head does not match the appended pair");
+-        }
++        // MEASUREMENT ONLY, NEVER MERGE: the head is not advanced.
++    }
++
++    /** MEASUREMENT ONLY, NEVER MERGE: prev_hash is UNIQUE, so the stored value cannot be the fixed hash. */
++    private static byte[] uniquePlaceholder() {
++        byte[] value = new byte[32];
++        java.util.concurrent.ThreadLocalRandom.current().nextBytes(value);
++        return value;
+     }
+ }
+diff --git a/src/main/resources/db/migration/V3__measurement_only_sequence.sql b/src/main/resources/db/migration/V3__measurement_only_sequence.sql
+new file mode 100644
+index 0000000..1431c40
+--- /dev/null
++++ b/src/main/resources/db/migration/V3__measurement_only_sequence.sql
+@@ -0,0 +1,3 @@
++-- MEASUREMENT ONLY, NEVER MERGE. Hands out chain_seq without the chain-head lock, two numbers per posting.
++CREATE SEQUENCE measurement_only_chain_seq INCREMENT BY 2 START WITH 1;
++GRANT USAGE ON SEQUENCE measurement_only_chain_seq TO "${app_user}";
